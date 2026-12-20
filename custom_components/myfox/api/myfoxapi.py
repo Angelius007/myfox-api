@@ -227,7 +227,10 @@ class MyFoxApiClient:
                 raise exception
             except Exception as error:
                 _LOGGER.error(error)
-                raise MyFoxException(resp.status, f"Failed to parse response: {resp.text} Error: {error}")
+                message_erreur = resp.text
+                if "<html>" in resp.text:
+                    message_erreur = "MyFox server did not response with a json format. Must be down. Retry later"
+                raise MyFoxException(resp.status, f"Failed to parse response: {message_erreur} Error: {error}")
 
         if resp.status != 200:
             raise MyFoxException(resp.status, f"Got HTTP {ctype}. Status code {resp.status}: {resp.reason}")
@@ -243,7 +246,10 @@ class MyFoxApiClient:
 
         except Exception as error:
             _LOGGER.error(error)
-            raise MyFoxException(f"Failed to parse response: {resp.text} Error: {error}")
+            message_erreur = resp.text
+            if "<html>" in resp.text:
+                message_erreur = "MyFox server did not response with a json format. Must be down. Retry later"
+            raise MyFoxException(resp.status, f"Failed to parse response: {message_erreur} Error: {error}")
 
     async def _get_json_response(self, resp: ClientResponse):
         """ Traitement de la reponse """
@@ -264,7 +270,10 @@ class MyFoxApiClient:
                 raise exception
             except Exception as error:
                 _LOGGER.error(error)
-                raise MyFoxException(resp.status, f"Failed to parse response: {resp.text} Error: {error}")
+                message_erreur = resp.text
+                if "<html>" in resp.text:
+                    message_erreur = "MyFox server did not response with a json format. Must be down. Retry later"
+                raise MyFoxException(resp.status, f"Failed to parse response: {message_erreur} Error: {error}")
 
         if resp.status != 200:
             raise MyFoxException(resp.status, f"Got HTTP status code {resp.status}: {resp.reason}")
@@ -291,7 +300,10 @@ class MyFoxApiClient:
             raise exception
         except Exception as error:
             _LOGGER.error(error)
-            raise MyFoxException(resp.status, f"Failed to parse response: {resp.text} Error: {error}")
+            message_erreur = resp.text
+            if "<html>" in resp.text:
+                message_erreur = "MyFox server did not response with a json format. Must be down. Retry later"
+            raise MyFoxException(resp.status, f"Failed to parse response: {message_erreur} Error: {error}")
 
         return json_resp
 
