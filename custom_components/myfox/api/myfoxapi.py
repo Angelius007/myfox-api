@@ -258,7 +258,10 @@ class MyFoxApiClient:
         if CONTENT_TYPE_HTML in ctype :
             html_resp = await resp.text()
             _LOGGER.debug(f"Erreur : {resp.status} / {html_resp}")
-            raise RetryMyFoxException(resp.status, f"Failed json call: {html_resp}")
+            message_erreur = html_resp
+            if "<html>" in html_resp:
+                message_erreur = "MyFox server did not response with a json format. Must be down. Retry later"
+            raise RetryMyFoxException(resp.status, f"Failed json call: {message_erreur}")
         if resp.status == 400 or resp.status == 401:
             try:
                 if CONTENT_TYPE_JSON in ctype :
