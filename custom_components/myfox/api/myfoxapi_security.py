@@ -20,6 +20,8 @@ class MyFoxApiSecurityClient(MyFoxApiClient) :
         self.client_key = "security"
         self.security = list()
         self.security_time = 0
+        self.security_sync_status = "unknown"
+        self.security_generation = 0
 
     def saveMyFoxInfo(self, myfox_info: MyFoxEntryDataApi) :
         super().saveMyFoxInfo(myfox_info)
@@ -32,17 +34,25 @@ class MyFoxApiSecurityClient(MyFoxApiClient) :
     async def getList(self) -> list:
         """ Generation d'une entite fictive pour l'alarme """
         if self.isCacheExpireWithParam(self.security_time, self.security_cache_expire_in) :
+            # Ne jamais écraser le dernier état confirmé en cas d'échec.
+            self.security_sync_status = "stale" if self.security else "unknown"
+            generation = self.security_generation
             statutSecurity = await self.getSecurity()
-            self.security.clear()
-            if "status" in statutSecurity and "statusLabel" in statutSecurity:
-                self.security.append({'deviceId': self.myfox_info.site.siteId,
-                                      'label': 'Alarme MyFox',
-                                      'modelId': 99,
-                                      'modelLabel': 'Alarme MyFox',
-                                      "status": statutSecurity["status"],
-                                      "statusLabel": statutSecurity["statusLabel"]
-                                      })
-                self.security_time = time.time()
+            # Une commande reçue entre-temps doit être confirmée par un nouveau GET.
+            if generation != self.security_generation:
+                return self.security
+            if not isinstance(statutSecurity, dict) or type(statutSecurity.get("status")) is not int \
+                    or not isinstance(statutSecurity.get("statusLabel"), str):
+                raise MyFoxException(999, "Invalid security payload")
+            self.security = [{'deviceId': self.myfox_info.site.siteId,
+                              'label': 'Alarme MyFox',
+                              'modelId': 99,
+                              'modelLabel': 'Alarme MyFox',
+                              "status": statutSecurity["status"],
+                              "statusLabel": statutSecurity["statusLabel"]
+                              }]
+            self.security_time = time.time()
+            self.security_sync_status = "synchronized"
         else:
             _LOGGER.debug("MyFoxApiSecurityClient.getList -> Cache ")
         return self.security
@@ -82,6 +92,8 @@ class MyFoxApiSecurityClient(MyFoxApiClient) :
             if statut_ok :
                 # Force expire cache
                 self.security_time = 0
+                self.security_generation += 1
+                self.security_sync_status = "stale" if self.security else "unknown"
             return statut_ok
 
         except MyFoxException as exception:

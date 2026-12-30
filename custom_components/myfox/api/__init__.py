@@ -1,5 +1,6 @@
 """ Gestion API """
 
+import asyncio
 from dataclasses import dataclass, field
 from ..devices.site import MyFoxSite
 from homeassistant.const import (
@@ -38,3 +39,6 @@ class MyFoxEntryDataApi:
     site: MyFoxSite = None
     sites: list[MyFoxSite] = field(default_factory=list[MyFoxSite(0)])
     options: MyFoxOptionsDataApi = None
+    # Tous les clients d'une même configuration partagent ces protections.
+    request_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4), repr=False, compare=False)
+    token_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)

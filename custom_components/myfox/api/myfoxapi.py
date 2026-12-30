@@ -145,11 +145,12 @@ class MyFoxApiClient:
             async with aiohttp.ClientSession() as session:
                 return await self.callMyFoxApi_(session, path, data, method, responseClass, retry)
         except InvalidTokenMyFoxException as exception:
-            # Try to refresh token before expire acess
-            if exception.status == 401 :
-                await asyncio.sleep(self.delay_between_retry)  # tempo de qqes secondes pour relancer la requete
-                if await self.refreshToken() :
-                    await asyncio.sleep(self.delay_between_retry)  # tempo de qqes secondes pour relancer la requete
+            # Ne pas renouveler un refresh token refusé, ni dépasser les retries.
+            rejected_token = getattr(exception, "access_token", None)
+            if exception.status == 401 and rejected_token is not None and retry < self.nb_retry:
+                await asyncio.sleep(self.delay_between_retry)
+                if await self.refreshToken(rejected_token) :
+                    await asyncio.sleep(self.delay_between_retry)
                     return await self.callMyFoxApiWithSession_(path, data, method, responseClass, retry=(retry + 1))
             raise exception
         except (MyFoxException, RetryMyFoxException) as exception:
@@ -174,29 +175,40 @@ class MyFoxApiClient:
                             responseClass: str = "json", retry: int = 0):
         """ Appel API """
         _LOGGER.debug(f"Appel : {path}/{method}/ [{responseClass}] - Essai : {retry}/{self.nb_retry}")
+        access_token = None
         try:
             headers = {
                 hdrs.CONTENT_TYPE: CONTENT_TYPE_JSON
             }
             urlApi = self.getUrlMyFoxApi(path)
             if not data or KEY_GRANT_TYPE not in data :
-                urlApi = urlApi + "?access_token=" + await self.getToken()
+                access_token = await self.getToken()
+                urlApi = urlApi + "?access_token=" + access_token
                 if data is not None :
                     params = urllib.parse.urlencode(data)
                     urlApi = urlApi + "&" + str(params)
-            _LOGGER.debug(f"Appel : {urlApi} - Essai : {retry}/{self.nb_retry}")
-            if method == "POST":
-                async with session.post(urlApi, headers=headers, json=data) as resp :
-                    retour = await self._get_response(resp, responseClass)
-            else :
-                async with session.get(urlApi, headers=headers, json=data) as resp :
-                    retour = await self._get_response(resp, responseClass)
+            # Le sémaphore ne couvre que l'appel HTTP, pas les temps d'attente des retries.
+            # Le timeout de 10s porte sur chaque GET (et sur le renouvellement du token).
+            timeout = 10 if method == "GET" or path == MYFOX_TOKEN_PATH else None
+            async with self.myfox_info.request_semaphore:
+                async with asyncio.timeout(timeout):
+                    if method == "POST":
+                        async with session.post(urlApi, headers=headers, json=data) as resp :
+                            retour = await self._get_response(resp, responseClass)
+                    else :
+                        async with session.get(urlApi, headers=headers, json=data) as resp :
+                            retour = await self._get_response(resp, responseClass)
             if retry > 0 :
                 _LOGGER.info(f"Relance de la requete {path} : OK (Tentative : {(retry)}/{self.nb_retry})")
             return retour
         except InvalidTokenMyFoxException as exception:
+            # Identifier le token réellement refusé, même si un autre client l'a déjà renouvelé.
+            if access_token is not None:
+                exception.access_token = access_token
             _LOGGER.error(f"InvalidTokenMyFoxException : {exception.status} - {exception.message}")
             raise exception
+        except TimeoutError as exception:
+            raise RetryMyFoxException(408, f"Timeout calling {path}") from exception
         except (MyFoxException, RetryMyFoxException) as exception:
             raise exception
         except Exception as exception:
@@ -327,23 +339,26 @@ class MyFoxApiClient:
             _LOGGER.error("Error : " + str(exception))
             return False
 
-    async def refreshToken(self) -> bool:
+    async def refreshToken(self, expected_access_token: str = None) -> bool:
         """ Rafraichissement des tokens """
         try:
-            data = {
-                KEY_GRANT_TYPE: GRANT_REFRESH_TOKEN,
-                KEY_CLIENT_ID: self.myfox_info.client_id,
-                KEY_CLIENT_SECRET: self.myfox_info.client_secret,
-                KEY_REFRESH_TOKEN: self.myfox_info.refresh_token
-            }
-            _LOGGER.debug("Refresh token utilise : %s, data:[%s]", str(self.myfox_info.refresh_token), str(data))
+            async with self.myfox_info.token_lock:
+                # Si un autre client a déjà renouvelé le token, réutiliser le nouveau.
+                if expected_access_token is not None and self.myfox_info.access_token != expected_access_token:
+                    return True
+                data = {
+                    KEY_GRANT_TYPE: GRANT_REFRESH_TOKEN,
+                    KEY_CLIENT_ID: self.myfox_info.client_id,
+                    KEY_CLIENT_SECRET: self.myfox_info.client_secret,
+                    KEY_REFRESH_TOKEN: self.myfox_info.refresh_token
+                }
 
-            response = await self.callMyFoxApiPost(MYFOX_TOKEN_PATH, data)
-            # save des tokens
-            self.saveToken(response)
-            # en cas d'absence, recuperation du site
-            await self.getInfoSites()
+                response = await self.callMyFoxApiPost(MYFOX_TOKEN_PATH, data)
+                self.saveToken(response)
 
+            # Ne pas rechercher à nouveau les sites si le site est déjà sélectionné.
+            if self.myfox_info.site is None and not self.myfox_info.sites:
+                await self.getInfoSites()
             return True
         except InvalidTokenMyFoxException as exception:
             raise exception
@@ -377,16 +392,11 @@ class MyFoxApiClient:
     async def getToken(self) -> str:
         """ Recuperation des derniers tokens ou renouvellement si expire """
         try:
-            expire_delay = self.getExpireDelay()
-            if expire_delay == 0:  # jeton expire
-                _LOGGER.debug("Jeton expire -> demande de renouvellement")
-                await self.refreshToken()
-                self.getExpireDelay()
-            elif expire_delay < SEUIL_EXPIRE_MIN:  # si jeton valide - de SEUIL_EXPIRE_MIN min, on renouvelle
-                # Token expire, on renouvelle
-                _LOGGER.debug("Jeton bientot expire -> demande de renouvellement")
-                await self.refreshToken()
-                self.getExpireDelay()
+            access_token = self.myfox_info.access_token
+            if self.getExpireDelay() < SEUIL_EXPIRE_MIN:
+                _LOGGER.debug("Jeton expire ou bientot expire -> demande de renouvellement")
+                if not await self.refreshToken(access_token):
+                    raise MyFoxException(999, "Unable to refresh access token")
             return self.myfox_info.access_token
         except InvalidTokenMyFoxException as exception:
             raise exception

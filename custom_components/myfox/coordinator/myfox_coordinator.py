@@ -1,5 +1,5 @@
 import logging
-import async_timeout
+import asyncio
 import time
 
 from datetime import timedelta
@@ -142,18 +142,23 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
         coordinator.async_config_entry_first_refresh.
         """
         _LOGGER.debug("Demarrage de %s", str(self.name))
-        for (client_key, myfoxApiClient) in self.myfoxApiClients.items() :
-            try:
-                await myfoxApiClient.getList()
-            except InvalidTokenMyFoxException as err:
-                # Raising ConfigEntryAuthFailed will cancel future updates
-                # and start a config flow with SOURCE_REAUTH (async_step_reauth)
-                raise ConfigEntryAuthFailed from err
-            except MyFoxException as exception:
-                _LOGGER.error(exception)
-            except Exception as err:
-                _LOGGER.error(err)
-                raise ConfigEntryAuthFailed from err
+        try:
+            await self._async_refresh_clients()
+        except InvalidTokenMyFoxException as err:
+            raise ConfigEntryAuthFailed from err
+
+    async def _async_refresh_clients(self):
+        """ Rafraîchir les clients indépendants avant de construire les données. """
+        clients = list(self.myfoxApiClients.values())
+        results = await asyncio.gather(
+            *(client.getList() for client in clients),
+            return_exceptions=True,
+        )
+        for client, result in zip(clients, results):
+            if isinstance(result, (InvalidTokenMyFoxException, asyncio.CancelledError)):
+                raise result
+            if isinstance(result, Exception):
+                _LOGGER.error("Erreur getList pour %s : %s", client.client_key, result)
 
     async def _async_update_data(self):
         """Fetch data from API endpoint.
@@ -165,117 +170,102 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
         params = dict[str, Any]()
         try:
             _LOGGER.debug("Async update data from : %s", str(self.name))
-            # Note: asyncio.TimeoutError and aiohttp.ClientError are already
-            # handled by the data update coordinator.
-            async with async_timeout.timeout(10):
-                # Grab active context variables to limit data required to be fetched from API
-                # Note: using context is not required if there is no need or ability to limit
-                # data retrieved from API.
-                listening_idx = set(self.async_contexts())
-                _LOGGER.debug("listening_idx : %s", str(listening_idx))
+            listening_idx = set(self.async_contexts())
+            _LOGGER.debug("listening_idx : %s", str(listening_idx))
 
-                # Si vide, alors init donc deja charge via _async_setup
-                for (client_key, myfoxApiClient) in self.myfoxApiClients.items() :
-                    if len(listening_idx) > 0:
-                        try:
-                            last_action = "getList from " + str(myfoxApiClient.__class__)
-                            await myfoxApiClient.getList()
-                        except InvalidTokenMyFoxException as err:
-                            # Raising ConfigEntryAuthFailed will cancel future updates
-                            # and start a config flow with SOURCE_REAUTH (async_step_reauth)
-                            raise err
-                        except MyFoxException as exception:
-                            _LOGGER.error(exception)
-                        except Exception as err:
-                            _LOGGER.error(f"Exception : {err} - Last action : {last_action}")
-                            _LOGGER.error(err)
+            # Si vide, alors init donc deja charge via _async_setup.
+            if listening_idx:
+                last_action = "getList"
+                await self._async_refresh_clients()
 
-                    # cas d'un client security
-                    if myfoxApiClient.__class__ == MyFoxApiSecurityClient :
+            # Tous les appels sont terminés, agréger les caches sans concurrence.
+            for (client_key, myfoxApiClient) in self.myfoxApiClients.items() :
+                # cas d'un client security
+                if myfoxApiClient.__class__ == MyFoxApiSecurityClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiSecurityClient = myfoxApiClient
-                        for temp in client.security :
-                            self.addToParams(params, listening_idx, temp)
-                        last_action = "update_entry from {myfoxApiClient.__class__}"
-                        await self.update_entry(client)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiSecurityClient = myfoxApiClient
+                    for temp in client.security :
+                        self.addToParams(params, listening_idx, temp)
+                    self.addToParams(params, listening_idx, {
+                        "deviceId": client.myfox_info.site.siteId,
+                        "syncStatus": client.security_sync_status,
+                    })
 
-                    # cas d'un client temperature
-                    elif myfoxApiClient.__class__ == MyFoxApiTemperatureClient :
+                # cas d'un client temperature
+                elif myfoxApiClient.__class__ == MyFoxApiTemperatureClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiTemperatureClient = myfoxApiClient
-                        for temp in client.temperature :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiTemperatureClient = myfoxApiClient
+                    for temp in client.temperature :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client light
-                    elif myfoxApiClient.__class__ == MyFoxApiLightClient :
+                # cas d'un client light
+                elif myfoxApiClient.__class__ == MyFoxApiLightClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiLightClient = myfoxApiClient
-                        for temp in client.ligth :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiLightClient = myfoxApiClient
+                    for temp in client.ligth :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client sensor alert
-                    elif myfoxApiClient.__class__ == MyFoxApiAlerteStateClient :
+                # cas d'un client sensor alert
+                elif myfoxApiClient.__class__ == MyFoxApiAlerteStateClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiAlerteStateClient = myfoxApiClient
-                        for temp in client.sensor :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiAlerteStateClient = myfoxApiClient
+                    for temp in client.sensor :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client sensor alert
-                    elif myfoxApiClient.__class__ == MyFoxApiStateClient :
+                # cas d'un client sensor alert
+                elif myfoxApiClient.__class__ == MyFoxApiStateClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiStateClient = myfoxApiClient
-                        for temp in client.sensor :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiStateClient = myfoxApiClient
+                    for temp in client.sensor :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client heater
-                    elif myfoxApiClient.__class__ == MyFoxApiHeaterClient :
+                # cas d'un client heater
+                elif myfoxApiClient.__class__ == MyFoxApiHeaterClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiHeaterClient = myfoxApiClient
-                        for temp in client.heater :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiHeaterClient = myfoxApiClient
+                    for temp in client.heater :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client thermo
-                    elif myfoxApiClient.__class__ == MyFoxApThermoClient :
+                # cas d'un client thermo
+                elif myfoxApiClient.__class__ == MyFoxApThermoClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApThermoClient = myfoxApiClient
-                        for temp in client.heater :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApThermoClient = myfoxApiClient
+                    for temp in client.heater :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client scenario
-                    elif myfoxApiClient.__class__ == MyFoxApiSecenarioClient :
+                # cas d'un client scenario
+                elif myfoxApiClient.__class__ == MyFoxApiSecenarioClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiSecenarioClient = myfoxApiClient
-                        for temp in client.scenarii :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiSecenarioClient = myfoxApiClient
+                    for temp in client.scenarii :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client gate
-                    elif myfoxApiClient.__class__ == MyFoxApiGateClient :
+                # cas d'un client gate
+                elif myfoxApiClient.__class__ == MyFoxApiGateClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiGateClient = myfoxApiClient
-                        for temp in client.gate :
-                            self.addToParams(params, listening_idx, temp)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiGateClient = myfoxApiClient
+                    for temp in client.gate :
+                        self.addToParams(params, listening_idx, temp)
 
-                    # cas d'un client module
-                    elif myfoxApiClient.__class__ == MyFoxApiModuleClient :
+                # cas d'un client module
+                elif myfoxApiClient.__class__ == MyFoxApiModuleClient :
 
-                        last_action = "addToParams from " + str(myfoxApiClient.__class__)
-                        client: MyFoxApiModuleClient = myfoxApiClient
-                        for temp in client.module :
-                            self.addToParams(params, listening_idx, temp)
-                    # cas du client natif
-                    elif myfoxApiClient.__class__ == MyFoxApiClient :
-                        client: MyFoxApiClient = myfoxApiClient
-                        # Si besoin denouvellement de token
-                        await self.update_entry(client)
+                    last_action = "addToParams from " + str(myfoxApiClient.__class__)
+                    client: MyFoxApiModuleClient = myfoxApiClient
+                    for temp in client.module :
+                        self.addToParams(params, listening_idx, temp)
+            # Les clients partagent les mêmes tokens : une seule sauvegarde après les appels.
+            if "generic" in self.myfoxApiClients:
+                await self.update_entry(self.myfoxApiClients["generic"])
 
             _LOGGER.debug("params : %s", str(params))
             self.last_params = params
@@ -664,30 +654,32 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
                     if device_action == "disarmed" or (type(device_action) is int and int(device_action) == 1):
                         """ Disarmed """
                         device_action_id = 10
+                        self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("disarmed", code)
+                        if action_ok:
+                            device_action_id = 1
                         break
                     elif device_action == "partial" or (type(device_action) is int and int(device_action) == 2):
                         """ Partial """
                         device_action_id = 20
+                        self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("partial", code)
+                        if action_ok:
+                            device_action_id = 2
                         break
                     elif device_action == "armed" or (type(device_action) is int and int(device_action) == 4):
                         """ Armed """
                         device_action_id = 40
+                        self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("armed", code)
+                        if action_ok:
+                            device_action_id = 4
                         break
                     else :
                         """ inconnu """
                         _LOGGER.error("selectOption '%s' non reconnue", str(device_action))
             if action_ok :
-                params = dict[str, Any]()
-                listening_idx = set()
-                listening_idx.add(idx)
-                valeur = dict[str, Any]()
-                valeur["deviceId"] = device_id
-                valeur[device_option] = device_action_id
-                self.addToParams(params, listening_idx, valeur)
-                self.async_set_updated_data(params)
+                self.fire_update(idx, device_id, device_option, device_action_id, client.security_sync_status)
                 await self.getLastHistoryEvent(idx, device_action)
             return action_ok
         except InvalidTokenMyFoxException as err:
@@ -699,6 +691,19 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
             return action_ok
         except Exception as err:
             raise UpdateFailed(f"Error with API setSecurity: {err}")
+
+    def fire_update(self, idx: str, device_id: str, device_option: str, device_action_id: int=0, sync_status = None) :
+        params = dict[str, Any]()
+        listening_idx = set()
+        listening_idx.add(idx)
+        valeur = dict[str, Any]()
+        valeur["deviceId"] = device_id
+        valeur[device_option] = device_action_id
+        if sync_status is not None:
+            valeur["syncStatus"] = sync_status
+            listening_idx.add(device_id + "|syncStatus")
+        self.addToParams(params, listening_idx, valeur)
+        self.async_set_updated_data(params)
 
     async def getLastHistoryEvent(self, idx: str, device_action: str) -> bool:
         action_ok = False

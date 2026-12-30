@@ -17,6 +17,12 @@ class BaseSensorEntity(SensorEntity, BaseWithValueEntity):
     pass
 
 
+class SecuritySyncSensorEntity(BaseSensorEntity):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = ["synchronized", "stale", "unknown"]
+
+
 class DictStateBaseSensorEntity(BaseSensorEntity):
     def __init__(self, coordinator: MyFoxCoordinator, device: BaseDevice, title: str, key: str, options: dict[str, int] = None):
         super().__init__(coordinator, device, title, key)
