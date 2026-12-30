@@ -654,32 +654,32 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
                     if device_action == "disarmed" or (type(device_action) is int and int(device_action) == 1):
                         """ Disarmed """
                         device_action_id = 10
+                        self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("disarmed", code)
+                        if action_ok:
+                            device_action_id = 1
                         break
                     elif device_action == "partial" or (type(device_action) is int and int(device_action) == 2):
                         """ Partial """
                         device_action_id = 20
+                        self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("partial", code)
+                        if action_ok:
+                            device_action_id = 2
                         break
                     elif device_action == "armed" or (type(device_action) is int and int(device_action) == 4):
                         """ Armed """
                         device_action_id = 40
+                        self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("armed", code)
+                        if action_ok:
+                            device_action_id = 4
                         break
                     else :
                         """ inconnu """
                         _LOGGER.error("selectOption '%s' non reconnue", str(device_action))
             if action_ok :
-                params = dict[str, Any]()
-                listening_idx = set()
-                listening_idx.add(idx)
-                valeur = dict[str, Any]()
-                valeur["deviceId"] = device_id
-                valeur[device_option] = device_action_id
-                valeur["syncStatus"] = client.security_sync_status
-                listening_idx.add(device_id + "|syncStatus")
-                self.addToParams(params, listening_idx, valeur)
-                self.async_set_updated_data(params)
+                self.fire_update(idx, device_id, device_option, device_action_id, client.security_sync_status)
                 await self.getLastHistoryEvent(idx, device_action)
             return action_ok
         except InvalidTokenMyFoxException as err:
@@ -691,6 +691,19 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
             return action_ok
         except Exception as err:
             raise UpdateFailed(f"Error with API setSecurity: {err}")
+
+    def fire_update(self, idx: str, device_id: str, device_option: str, device_action_id: int=0, sync_status = None) :
+        params = dict[str, Any]()
+        listening_idx = set()
+        listening_idx.add(idx)
+        valeur = dict[str, Any]()
+        valeur["deviceId"] = device_id
+        valeur[device_option] = device_action_id
+        if sync_status is not None:
+            valeur["syncStatus"] = sync_status
+            listening_idx.add(device_id + "|syncStatus")
+        self.addToParams(params, listening_idx, valeur)
+        self.async_set_updated_data(params)
 
     async def getLastHistoryEvent(self, idx: str, device_action: str) -> bool:
         action_ok = False

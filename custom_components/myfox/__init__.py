@@ -280,6 +280,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
         entry.async_on_unload(entry.add_update_listener(update_listener))
 
+        _LOGGER.info(f"Chargement de l'intégration MyFox terminé")
+
         return retour
     else :
         _LOGGER.warning("Pas de site trouve pour l'identifiant %s", entry.data[KEY_SITE_ID])
