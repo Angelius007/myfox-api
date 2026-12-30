@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 
@@ -227,41 +228,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     if info_site :
         """Recherche des devices."""
-        # add Alarme
-        retour &= await addSecurity(hass, entry, myfox_info)
-        # gateCount: int = 0
-        if myfox_client.myfox_info.site.gateCount > 0 :
-            retour &= await addGate(hass, entry, myfox_info)
-        # shutterCount: int = 0
-        if myfox_client.myfox_info.site.shutterCount > 0 :
-            retour &= await addShutter(hass, entry, myfox_info)
-        # socketCount: int = 0
-        if myfox_client.myfox_info.site.socketCount > 0 :
-            retour &= await addSocket(hass, entry, myfox_info)
-        # moduleCount: int = 0
-        if myfox_client.myfox_info.site.moduleCount > 0 :
-            retour &= await addModule(hass, entry, myfox_info)
-        # heaterCount: int = 0
-        if myfox_client.myfox_info.site.heaterCount > 0 :
-            retour &= await addHeater(hass, entry, myfox_info)
-        # scenarioCount: int = 0
-        if myfox_client.myfox_info.site.scenarioCount > 0 :
-            retour &= await addScenario(hass, entry, myfox_info)
-        # deviceStateCount: int = 0
-        if myfox_client.myfox_info.site.deviceStateCount > 0 :
-            retour &= await addDeviceState(hass, entry, myfox_info)
-        # deviceLightCount: int = 0
-        if myfox_client.myfox_info.site.deviceLightCount > 0 :
-            retour &= await addDeviceLight(hass, entry, myfox_info)
-        # deviceDetectorCount: int = 0
-        if myfox_client.myfox_info.site.deviceDetectorCount > 0 :
-            retour &= await addDetectorDevice(hass, entry, myfox_info)
-        # Sondes de temperature
-        if myfox_client.myfox_info.site.deviceTemperatureCount > 0 :
-            retour &= await addTemperatureDevice(hass, entry, myfox_info)
-        # cameraCount: int = 0
-        if myfox_client.myfox_info.site.cameraCount > 0 :
-            retour &= await addCamera(hass, entry, myfox_info)
+        clients = [MyFoxApiSecurityClient(myfox_info)]
+        if info_site.gateCount > 0 :
+            clients.append(MyFoxApiGateClient(myfox_info))
+        if info_site.shutterCount > 0 :
+            clients.extend([MyFoxApiShutterClient(myfox_info), MyFoxApiGroupShutterClient(myfox_info)])
+        if info_site.socketCount > 0 :
+            clients.extend([MyFoxApiSocketClient(myfox_info), MyFoxApiGroupElectricClient(myfox_info)])
+        if info_site.moduleCount > 0 :
+            clients.append(MyFoxApiModuleClient(myfox_info))
+        if info_site.heaterCount > 0 :
+            clients.extend([MyFoxApiHeaterClient(myfox_info), MyFoxApThermoClient(myfox_info)])
+        if info_site.scenarioCount > 0 :
+            clients.append(MyFoxApiSecenarioClient(myfox_info))
+        if info_site.deviceStateCount > 0 :
+            clients.append(MyFoxApiStateClient(myfox_info))
+        if info_site.deviceLightCount > 0 :
+            clients.append(MyFoxApiLightClient(myfox_info))
+        if info_site.deviceDetectorCount > 0 :
+            clients.append(MyFoxApiAlerteStateClient(myfox_info))
+        if info_site.deviceTemperatureCount > 0 :
+            clients.append(MyFoxApiTemperatureClient(myfox_info))
+        if info_site.cameraCount > 0 :
+            clients.append(MyFoxApiCameraClient(myfox_info))
+
+        # Lancer les appels indépendants, puis enregistrer les clients dans l'ordre initial.
+        results = await asyncio.gather(
+            *(client.getList() for client in clients),
+            return_exceptions=True,
+        )
+        for client, result in zip(clients, results):
+            if isinstance(result, InvalidTokenMyFoxException):
+                raise ConfigEntryAuthFailed from result
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, Exception):
+                _LOGGER.error("%s : Impossible de charger le client %s", str(result), client.__class__)
+                retour = False
+            else:
+                retour &= addClientToCoordinator(hass, entry, client, result)
 
         if not retour:
             raise ConfigEntryNotReady("Service partiellement chargé")
@@ -281,91 +286,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         raise ConfigEntryNotReady("Service temporairement indisponible")
 
 
-async def addCamera(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Camera")
-    return await addClientToCoordinator(hass, entry, MyFoxApiCameraClient(myfox_info))
-
-
-async def addGate(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Gate")
-    return await addClientToCoordinator(hass, entry, MyFoxApiGateClient(myfox_info))
-
-
-async def addSecurity(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Security")
-    return await addClientToCoordinator(hass, entry, MyFoxApiSecurityClient(myfox_info))
-
-
-async def addShutter(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Shutter")
-    retour = await addClientToCoordinator(hass, entry, MyFoxApiShutterClient(myfox_info))
-    _LOGGER.debug("Add Group Shutter")
-    retour &= await addClientToCoordinator(hass, entry, MyFoxApiGroupShutterClient(myfox_info))
-    return retour
-
-
-async def addSocket(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Socket")
-    retour = await addClientToCoordinator(hass, entry, MyFoxApiSocketClient(myfox_info))
-    _LOGGER.debug("Add Group Socket")
-    retour &= await addClientToCoordinator(hass, entry, MyFoxApiGroupElectricClient(myfox_info))
-    return retour
-
-
-async def addModule(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Module")
-    return await addClientToCoordinator(hass, entry, MyFoxApiModuleClient(myfox_info))
-
-
-async def addHeater(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Heater")
-
-    retour = await addClientToCoordinator(hass, entry, MyFoxApiHeaterClient(myfox_info))
-    retour &= await addClientToCoordinator(hass, entry, MyFoxApThermoClient(myfox_info))
-    return retour
-
-
-async def addScenario(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Scenario")
-    return await addClientToCoordinator(hass, entry, MyFoxApiSecenarioClient(myfox_info))
-
-
-async def addDeviceState(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add State Device")
-    return await addClientToCoordinator(hass, entry, MyFoxApiStateClient(myfox_info))
-
-
-async def addDeviceLight(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Light Device")
-    return await addClientToCoordinator(hass, entry, MyFoxApiLightClient(myfox_info))
-
-
-async def addDetectorDevice(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    """ """
-    _LOGGER.debug("Add Detector Device")
-    return await addClientToCoordinator(hass, entry, MyFoxApiAlerteStateClient(myfox_info))
-
-
-async def addTemperatureDevice(hass: HomeAssistant, entry: ConfigEntry, myfox_info: MyFoxEntryDataApi):
-    _LOGGER.debug("Add Temperature Device")
-    return await addClientToCoordinator(hass, entry, MyFoxApiTemperatureClient(myfox_info))
-
-
-async def addClientToCoordinator(hass: HomeAssistant, entry: ConfigEntry, client: MyFoxApiClient) :
-    """" """
+def addClientToCoordinator(hass: HomeAssistant, entry: ConfigEntry, client: MyFoxApiClient, liste_capteurs: list) :
+    """ Configuration des devices après récupération de la liste """
     _LOGGER.debug("-> Get devices")
     try :
-        liste_capteurs = await client.getList()
         for capteur in liste_capteurs :
             _LOGGER.debug("Configuration device " + str(capteur))
             deviceId = 0
