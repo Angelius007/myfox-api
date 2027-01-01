@@ -656,24 +656,18 @@ class MyFoxCoordinator(DataUpdateCoordinator) :
                         device_action_id = 10
                         self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("disarmed", code)
-                        if action_ok:
-                            device_action_id = 1
                         break
                     elif device_action == "partial" or (type(device_action) is int and int(device_action) == 2):
                         """ Partial """
                         device_action_id = 20
                         self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("partial", code)
-                        if action_ok:
-                            device_action_id = 2
                         break
                     elif device_action == "armed" or (type(device_action) is int and int(device_action) == 4):
                         """ Armed """
                         device_action_id = 40
                         self.fire_update(idx, device_id, device_option, device_action_id)
                         action_ok = await client.setSecurity("armed", code)
-                        if action_ok:
-                            device_action_id = 4
                         break
                     else :
                         """ inconnu """

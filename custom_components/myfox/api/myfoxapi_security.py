@@ -53,6 +53,7 @@ class MyFoxApiSecurityClient(MyFoxApiClient) :
                               }]
             self.security_time = time.time()
             self.security_sync_status = "synchronized"
+            _LOGGER.info("MyFoxApiSecurityClient.getList (synchro) : " + str(self.security))
         else:
             _LOGGER.debug("MyFoxApiSecurityClient.getList -> Cache ")
         return self.security
