@@ -3,12 +3,13 @@ import logging.config
 
 from typing import Any
 import asyncio
+import selectors
 import json
 
 from asyncio import AbstractEventLoop
 
 from custom_components.myfox.api import (MyFoxEntryDataApi, MyFoxOptionsDataApi)
-from custom_components.myfox.api.myfoxapi import (MyFoxPolicy, MyFoxApiClient)
+from custom_components.myfox.api.myfoxapi import MyFoxApiClient
 from custom_components.myfox.api.myfoxapi_camera import (MyFoxApiCameraClient)
 from custom_components.myfox.api.myfoxapi_light import (MyFoxApiLightClient)
 from custom_components.myfox.api.myfoxapi_security import (MyFoxApiSecurityClient)
@@ -298,35 +299,39 @@ class TestClients :
 
 if __name__ == "__main__" :
     _LOGGER.info("**** Debut ****")
-    asyncio.set_event_loop_policy(MyFoxPolicy())
-    loop = asyncio.get_event_loop()
-    _LOGGER.info("-> Lecture du cache ")
-    myfox_info = MyFoxCache.getMyFoxEntryDataFromCache()
+    loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
+    asyncio.set_event_loop(loop)
+    try:
+        _LOGGER.info("-> Lecture du cache ")
+        myfox_info = MyFoxCache.getMyFoxEntryDataFromCache()
 
-    try :
-        """ """
-        # TestClients.testSetUpdate()
-        # TestClients.testClient(loop, MyFoxApiClient(myfox_info), True) # , True
-        # TestClients.testScenario(loop, MyFoxApiSecenarioClient(myfox_info))
-        # TestClients.testSecurity(loop, MyFoxApiSecurityClient(myfox_info))
-        # TestClients.testCamera(loop, MyFoxApiCameraClient(myfox_info))
-        # TestClients.testLightSensor(loop, MyFoxApiLightClient(myfox_info))
-        # TestClients.testGenericSensor(loop, MyFoxApiAlerteStateClient(myfox_info))
-        # TestClients.testSensor(loop, MyFoxApiSensorClient(myfox_info))
-        # TestClients.testTemperatureSensor(loop, MyFoxApiTemperatureClient(myfox_info))
-        # TestClients.testGate(loop, MyFoxApiGateClient(myfox_info))
-        # TestClients.testModule(loop, MyFoxApiModuleClient(myfox_info))
-        # TestClients.testShutter(loop, MyFoxApiShutterClient(myfox_info))
-        # TestClients.testSocket(loop, MyFoxApiSocketClient(myfox_info))
-        # TestClients.testLibrairie(loop, MyFoxApiLibraryClient(myfox_info))
-        # TestClients.testGroupElectric(loop, MyFoxApiGroupElectricClient(myfox_info))
-        # TestClients.testGroupShutter(loop, MyFoxApiGroupShutterClient(myfox_info))
-        # TestClients.testHeater(loop, MyFoxApiHeaterClient(myfox_info))
-        # TestClients.testThermo(loop, MyFoxApThermoClient(myfox_info))
-        TestClients.testHistory(loop, MyFoxApiClient(myfox_info))
-        # TestClients.testEncryptDecrypt(loop)
+        try :
+            """ """
+            # TestClients.testSetUpdate()
+            # TestClients.testClient(loop, MyFoxApiClient(myfox_info), True) # , True
+            # TestClients.testScenario(loop, MyFoxApiSecenarioClient(myfox_info))
+            # TestClients.testSecurity(loop, MyFoxApiSecurityClient(myfox_info))
+            # TestClients.testCamera(loop, MyFoxApiCameraClient(myfox_info))
+            # TestClients.testLightSensor(loop, MyFoxApiLightClient(myfox_info))
+            # TestClients.testGenericSensor(loop, MyFoxApiAlerteStateClient(myfox_info))
+            # TestClients.testSensor(loop, MyFoxApiSensorClient(myfox_info))
+            # TestClients.testTemperatureSensor(loop, MyFoxApiTemperatureClient(myfox_info))
+            # TestClients.testGate(loop, MyFoxApiGateClient(myfox_info))
+            # TestClients.testModule(loop, MyFoxApiModuleClient(myfox_info))
+            # TestClients.testShutter(loop, MyFoxApiShutterClient(myfox_info))
+            # TestClients.testSocket(loop, MyFoxApiSocketClient(myfox_info))
+            # TestClients.testLibrairie(loop, MyFoxApiLibraryClient(myfox_info))
+            # TestClients.testGroupElectric(loop, MyFoxApiGroupElectricClient(myfox_info))
+            # TestClients.testGroupShutter(loop, MyFoxApiGroupShutterClient(myfox_info))
+            # TestClients.testHeater(loop, MyFoxApiHeaterClient(myfox_info))
+            # TestClients.testThermo(loop, MyFoxApThermoClient(myfox_info))
+            TestClients.testHistory(loop, MyFoxApiClient(myfox_info))
+            # TestClients.testEncryptDecrypt(loop)
 
-    finally :
-        _LOGGER.info("-> Sauvegarde du cache ")
-        MyFoxCache.writeCache(myfox_info)
-        _LOGGER.info("**** Fin ****")
+        finally :
+            _LOGGER.info("-> Sauvegarde du cache ")
+            MyFoxCache.writeCache(myfox_info)
+            _LOGGER.info("**** Fin ****")
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()

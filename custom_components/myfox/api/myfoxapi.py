@@ -2,7 +2,6 @@ import logging
 import urllib.parse
 import aiohttp
 import asyncio
-import selectors
 import time
 import urllib
 
@@ -22,12 +21,6 @@ from .myfoxapi_exception import (MyFoxException, InvalidTokenMyFoxException, Ret
 from . import MyFoxEntryDataApi
 
 _LOGGER = logging.getLogger(__name__)
-
-
-class MyFoxPolicy(asyncio.DefaultEventLoopPolicy):
-    def new_event_loop(self):
-        selector = selectors.SelectSelector()
-        return asyncio.SelectorEventLoop(selector)
 
 
 class MyFoxApiClient:
