@@ -1,5 +1,5 @@
 # home assistant
-homeassistant>=2025.1.4
+homeassistant>=2026.12.3
 
 # myfox components
 jsonpath>=0.82.2
@@ -11,7 +11,7 @@ filelock>=3.20.1
 multidict>=6.9.1
 
 # Tests
-pytest-homeassistant-custom-component>=0.13.191
+pytest-homeassistant>=2026.12.3
 
 # check
 pre-commit
