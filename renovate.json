@@ -2,5 +2,17 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "PyTurboJPEG 2.x requires libjpeg-turbo 3.x; keep compatibility with Home Assistant camera and Ubuntu libturbojpeg0.",
+      "matchDatasources": [
+        "pypi"
+      ],
+      "matchPackageNames": [
+        "PyTurboJPEG"
+      ],
+      "allowedVersions": "<2.0.0"
+    }
   ]
 }
