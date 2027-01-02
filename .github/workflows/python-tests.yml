@@ -31,13 +31,16 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libturbojpeg
+          sudo apt-get install -y libturbojpeg0
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install -r requirements.txt -r requirements_tests.txt
           python -m pip check
+
+      - name: Verify native TurboJPEG
+        run: python -c "from turbojpeg import TurboJPEG; TurboJPEG()"
 
       - name: Python and Home Assistant versions
         run: |
