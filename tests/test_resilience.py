@@ -17,6 +17,8 @@ from custom_components.myfox.api.myfoxapi_exception import (
 from custom_components.myfox.api.const import (
     KEY_TOKEN, KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_EXPIRE_IN, KEY_EXPIRE_AT, KEY_SITE_ID,
 )
+from custom_components.myfox.api.myfoxapi_camera import MyFoxApiCameraClient
+from custom_components.myfox.api.myfoxapi_temperature import MyFoxApiTemperatureClient
 from custom_components.myfox.api.myfoxapi_light import MyFoxApiLightClient
 from custom_components.myfox.api.myfoxapi_security import MyFoxApiSecurityClient
 from custom_components.myfox.coordinator.myfox_coordinator import MyFoxCoordinator
@@ -35,11 +37,18 @@ def make_coordinator(*clients):
     coordinator = SimpleNamespace(
         name="MyFox test", myfoxApiClients={client.client_key: client for client in clients},
         async_contexts=lambda: ["1234|status", "1234|syncStatus", "5678|value"],
-        update_entry=AsyncMock(),
+        update_entry=AsyncMock(), data={}, last_params=None, _manual_updates=None,
+        async_update_listeners=MagicMock(),
     )
     coordinator._async_refresh_clients = MethodType(MyFoxCoordinator._async_refresh_clients, coordinator)
     coordinator._async_update_data = MethodType(MyFoxCoordinator._async_update_data, coordinator)
     coordinator.addToParams = MethodType(MyFoxCoordinator.addToParams, coordinator)
+    coordinator._get_client_params = MethodType(MyFoxCoordinator._get_client_params, coordinator)
+    coordinator._publish_params = MethodType(MyFoxCoordinator._publish_params, coordinator)
+    coordinator.fire_update = MethodType(MyFoxCoordinator.fire_update, coordinator)
+    coordinator.async_set_updated_data = MagicMock(
+        side_effect=lambda data: setattr(coordinator, "data", data)
+    )
     return coordinator
 
 
@@ -226,3 +235,259 @@ class TestResilience(IsolatedAsyncioTestCase):
         await client.getList()
         assert client.security[0]["status"] == 4
         assert client.security_sync_status == "synchronized"
+
+    async def test_alarm_and_light_published_before_slow_camera(self):
+        info = make_info()
+        security = MyFoxApiSecurityClient(info)
+        security.getSecurity = AsyncMock(return_value={"status": 4, "statusLabel": "armed"})
+        await security.getList()
+        security.getSecurity = AsyncMock(return_value={"status": 1, "statusLabel": "disarmed"})
+        light = MyFoxApiLightClient(info)
+        light.ligth = [{"deviceId": 5678, "value": 20}]
+        camera = MyFoxApiCameraClient(info)
+        release = asyncio.Event()
+        published = asyncio.Event()
+        snapshots = []
+
+        async def light_success():
+            light.ligth = [{"deviceId": 5678, "value": 21}]
+            return light.ligth
+
+        async def camera_failure():
+            await release.wait()
+            raise RetryMyFoxException(500, "server down")
+
+        light.getList = light_success
+        camera.getList = camera_failure
+        coordinator = make_coordinator(security, light, camera)
+        coordinator.data = {"1234|status": 4, "1234|syncStatus": "synchronized", "5678|value": 20}
+
+        def notify():
+            snapshots.append(dict(coordinator.data))
+            if coordinator.data["1234|status"] == 1 and coordinator.data["5678|value"] == 21:
+                published.set()
+
+        coordinator.async_update_listeners.side_effect = notify
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        try:
+            await asyncio.wait_for(published.wait(), 1)
+            assert not refresh.done()
+            assert snapshots[0] == {
+                "1234|status": 1, "1234|syncStatus": "synchronized", "5678|value": 20,
+            }
+            coordinator.async_set_updated_data.assert_not_called()
+        finally:
+            release.set()
+            params = await refresh
+
+        assert params["1234|status"] == 1
+        assert params["5678|value"] == 21
+        assert coordinator.last_params == params
+        assert coordinator.async_update_listeners.call_count == 2
+
+    async def test_manual_alarm_update_after_security_result_is_not_replayed(self):
+        info = make_info()
+        security = MyFoxApiSecurityClient(info)
+        security.getSecurity = AsyncMock(return_value={"status": 1, "statusLabel": "disarmed"})
+        camera = MyFoxApiCameraClient(info)
+        release = asyncio.Event()
+        published = asyncio.Event()
+
+        async def camera_wait():
+            await release.wait()
+            return []
+
+        camera.getList = camera_wait
+        coordinator = make_coordinator(security, camera)
+        coordinator.data = {"1234|status": 4, "5678|value": 20}
+        coordinator.async_update_listeners.side_effect = published.set
+
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        try:
+            await asyncio.wait_for(published.wait(), 1)
+            assert coordinator.data["1234|status"] == 1
+            assert not refresh.done()
+            coordinator.fire_update("1234|status", "1234", "status", 40, "stale")
+            assert coordinator.data["1234|status"] == 40
+            assert coordinator.data["5678|value"] == 20
+            coordinator.async_set_updated_data.assert_not_called()
+        finally:
+            release.set()
+            params = await refresh
+
+        assert params["1234|status"] == 40
+        assert params["1234|syncStatus"] == "stale"
+        assert coordinator._manual_updates is None
+
+    async def test_manual_alarm_update_is_not_overwritten_by_pending_security_call(self):
+        info = make_info()
+        security = MyFoxApiSecurityClient(info)
+        security.getSecurity = AsyncMock(return_value={"status": 4, "statusLabel": "armed"})
+        await security.getList()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pending_response():
+            started.set()
+            await release.wait()
+            return {"status": 4, "statusLabel": "armed"}
+
+        security.getSecurity = pending_response
+        coordinator = make_coordinator(security)
+        coordinator.data = {"1234|status": 4, "1234|syncStatus": "synchronized", "5678|value": 20}
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            coordinator.fire_update("1234|status", "1234", "status", 10)
+            assert coordinator.data["1234|status"] == 10
+        finally:
+            release.set()
+            params = await refresh
+
+        assert params["1234|status"] == 10
+        # The next cycle may confirm the command.
+        security.getSecurity = AsyncMock(return_value={"status": 1, "statusLabel": "disarmed"})
+        params = await coordinator._async_update_data()
+        assert params["1234|status"] == 1
+
+    async def test_shared_key_preserves_client_priority(self):
+        info = make_info()
+        light = MyFoxApiLightClient(info)
+        temperature = MyFoxApiTemperatureClient(info)
+        light.ligth = [{"deviceId": 5678, "value": 19}]
+        temperature.temperature = [{"deviceId": 5678, "value": 20}]
+        light_finished = asyncio.Event()
+        release = asyncio.Event()
+
+        async def light_success():
+            light.ligth = [{"deviceId": 5678, "value": 21}]
+            light_finished.set()
+            return light.ligth
+
+        async def temperature_success():
+            await release.wait()
+            temperature.temperature = [{"deviceId": 5678, "value": 22}]
+            return temperature.temperature
+
+        light.getList = light_success
+        temperature.getList = temperature_success
+        coordinator = make_coordinator(light, temperature)
+        coordinator.data = {"5678|value": 20}
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        try:
+            await asyncio.wait_for(light_finished.wait(), 1)
+            assert not refresh.done()
+            assert coordinator.data["5678|value"] == 20
+            coordinator.async_update_listeners.assert_not_called()
+        finally:
+            release.set()
+            params = await refresh
+
+        assert params["5678|value"] == 22
+        coordinator.async_update_listeners.assert_called_once()
+
+    async def test_startup_aggregates_without_intermediate_notification(self):
+        security = MyFoxApiSecurityClient(make_info())
+        security.getSecurity = AsyncMock(return_value={"status": 4, "statusLabel": "armed"})
+        await security.getList()
+        coordinator = make_coordinator(security)
+        coordinator.async_contexts = lambda: []
+        params = await coordinator._async_update_data()
+        assert params["1234|status"] == 4
+        assert params["1234|syncStatus"] == "synchronized"
+        coordinator.async_update_listeners.assert_not_called()
+
+    async def test_manual_update_outside_cycle_merges_snapshot(self):
+        coordinator = make_coordinator()
+        coordinator.data = {"1234|status": 4, "5678|value": 20}
+        coordinator.fire_update("1234|status", "1234", "status", 10)
+        coordinator.async_set_updated_data.assert_called_once_with({
+            "1234|status": 10, "5678|value": 20,
+        })
+
+    async def test_cancelled_refresh_cleans_up_children(self):
+        camera = MyFoxApiCameraClient(make_info())
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def pending_call():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        camera.getList = pending_call
+        coordinator = make_coordinator(camera)
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        await asyncio.wait_for(started.wait(), 1)
+        refresh.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await refresh
+        assert cancelled.is_set()
+        assert coordinator._manual_updates is None
+
+    async def test_security_failure_publishes_stale_before_slow_camera(self):
+        info = make_info()
+        security = MyFoxApiSecurityClient(info)
+        security.getSecurity = AsyncMock(return_value={"status": 4, "statusLabel": "armed"})
+        await security.getList()
+        security.getSecurity = AsyncMock(side_effect=RetryMyFoxException(500, "server down"))
+        camera = MyFoxApiCameraClient(info)
+        release = asyncio.Event()
+        published = asyncio.Event()
+
+        async def camera_wait():
+            await release.wait()
+            return []
+
+        camera.getList = camera_wait
+        coordinator = make_coordinator(security, camera)
+        coordinator.data = {"1234|status": 4, "1234|syncStatus": "synchronized", "5678|value": 20}
+        coordinator.async_update_listeners.side_effect = published.set
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        try:
+            await asyncio.wait_for(published.wait(), 1)
+            assert not refresh.done()
+            assert coordinator.data == {
+                "1234|status": 4, "1234|syncStatus": "stale", "5678|value": 20,
+            }
+        finally:
+            release.set()
+            params = await refresh
+        assert params["1234|status"] == 4
+        assert params["1234|syncStatus"] == "stale"
+
+    async def test_shared_key_fast_priority_client_is_not_overwritten(self):
+        info = make_info()
+        light = MyFoxApiLightClient(info)
+        temperature = MyFoxApiTemperatureClient(info)
+        light.ligth = [{"deviceId": 5678, "value": 19}]
+        temperature.temperature = [{"deviceId": 5678, "value": 20}]
+        release = asyncio.Event()
+        published = asyncio.Event()
+
+        async def light_wait():
+            await release.wait()
+            light.ligth = [{"deviceId": 5678, "value": 21}]
+            return light.ligth
+
+        async def temperature_success():
+            temperature.temperature = [{"deviceId": 5678, "value": 22}]
+            return temperature.temperature
+
+        light.getList = light_wait
+        temperature.getList = temperature_success
+        coordinator = make_coordinator(light, temperature)
+        coordinator.data = {"5678|value": 20}
+        coordinator.async_update_listeners.side_effect = published.set
+        refresh = asyncio.create_task(coordinator._async_update_data())
+        try:
+            await asyncio.wait_for(published.wait(), 1)
+            assert not refresh.done()
+            assert coordinator.data["5678|value"] == 22
+        finally:
+            release.set()
+            params = await refresh
+        assert params["5678|value"] == 22
+        coordinator.async_update_listeners.assert_called_once()
