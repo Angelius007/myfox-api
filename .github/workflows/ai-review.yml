@@ -10,7 +10,7 @@ on:
 
 jobs:
   review:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     if: ${{ github.event.pull_request.state == 'open' }}
     steps:
       - name: Checkout
@@ -41,7 +41,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libturbojpeg
+          sudo apt-get install -y libturbojpeg0
 
       - name: Install Python dependencies
         run: |
@@ -57,6 +57,9 @@ jobs:
             echo "requirements_tests.txt is empty"
           fi
           pip install flake8 pytest requests
+
+      - name: Verify native TurboJPEG
+        run: python -c "from turbojpeg import TurboJPEG; TurboJPEG()"
 
       - name: Lint — fail on syntax/critical errors
         run: |
